@@ -7,7 +7,9 @@ import {
   getTaskDuration,
   TaskStatus,
   DependencyType,
-  sampleTasks
+  sampleTasks,
+  hasRestDayConflict,
+  isRestDay
 } from './data.js'
 
 // Props
@@ -15,6 +17,10 @@ const props = defineProps({
   tasks: {
     type: Array,
     default: () => [...sampleTasks]
+  },
+  workers: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -46,6 +52,30 @@ const dragState = ref({
   originalStartDate: null,
   originalEndDate: null,
   mode: null // 'move' | 'resize'
+})
+
+// 拖拽预览状态（不直接修改 task）
+const dragPreview = ref({
+  taskId: null,
+  previewStartDate: null,
+  previewEndDate: null,
+  hasConflict: false
+})
+
+// 冲突确认弹窗
+const conflictDialog = ref({
+  visible: false,
+  task: null,
+  worker: null,
+  previewStartDate: null,
+  previewEndDate: null
+})
+
+// 工人选择器
+const workerSelector = ref({
+  visible: false,
+  taskId: null,
+  position: { x: 0, y: 0 }
 })
 
 // ============ 计算属性 ============
@@ -133,6 +163,11 @@ const virtualTasks = computed(() => {
   }
 })
 
+// 当前冲突任务ID
+const conflictTaskId = computed(() => {
+  return dragPreview.value.hasConflict ? dragPreview.value.taskId : null
+})
+
 // 依赖线
 const dependencyLines = computed(() => {
   const lines = []
@@ -162,6 +197,16 @@ const dependencyLines = computed(() => {
 })
 
 // ============ 方法 ============
+
+// 根据 ID 获取工人
+function getWorkerById(workerId) {
+  return props.workers.find(w => w.id === workerId) || null
+}
+
+// 根据任务获取工人
+function getTaskWorker(task) {
+  return getWorkerById(task.workerId)
+}
 
 // 日期转 X 坐标
 function dateToX(date) {
@@ -259,26 +304,72 @@ function onDragMove(e) {
   const deltaX = e.clientX - dragState.value.startX
   const deltaDays = Math.round(deltaX / CONFIG.dayWidth)
 
+  let previewStart, previewEnd
+
   if (dragState.value.mode === 'move') {
-    // 移动任务
-    const newStartDate = new Date(dragState.value.originalStartDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
-    const newEndDate = new Date(dragState.value.originalEndDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
-    task.startDate = newStartDate
-    task.endDate = newEndDate
+    // 移动任务 - 只更新预览
+    previewStart = new Date(dragState.value.originalStartDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
+    previewEnd = new Date(dragState.value.originalEndDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
   } else if (dragState.value.mode === 'resize') {
-    // 调整大小
-    const newEndDate = new Date(dragState.value.originalEndDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
-    if (newEndDate > task.startDate) {
-      task.endDate = newEndDate
-    }
+    // 调整大小 - 只更新预览
+    previewEnd = new Date(dragState.value.originalEndDate.getTime() + deltaDays * 24 * 60 * 60 * 1000)
+    previewStart = task.startDate
+  } else {
+    return
+  }
+
+  // 检查冲突
+  const worker = getTaskWorker(task)
+  const hasConflict = worker && previewStart && previewEnd
+    ? hasRestDayConflict({ ...task, startDate: previewStart, endDate: previewEnd }, worker)
+    : false
+
+  // 更新预览状态
+  dragPreview.value = {
+    taskId: dragState.value.taskId,
+    previewStartDate: previewStart,
+    previewEndDate: previewEnd,
+    hasConflict
   }
 }
 
 function onDragEnd() {
   if (dragState.value.taskId) {
-    emit('taskDragEnd', props.tasks.find(t => t.id === dragState.value.taskId))
+    const task = props.tasks.find(t => t.id === dragState.value.taskId)
+    if (!task) {
+      resetDragState()
+      return
+    }
+
+    const preview = dragPreview.value
+
+    // 有冲突，显示确认对话框
+    if (preview.hasConflict) {
+      const worker = getTaskWorker(task)
+      conflictDialog.value = {
+        visible: true,
+        task,
+        worker,
+        previewStartDate: preview.previewStartDate,
+        previewEndDate: preview.previewEndDate
+      }
+      // 不发射事件，等待用户确认
+      return
+    }
+
+    // 无冲突，直接应用预览
+    if (preview.previewStartDate && preview.previewEndDate) {
+      task.startDate = preview.previewStartDate
+      task.endDate = preview.previewEndDate
+    }
+
+    emit('taskDragEnd', task)
   }
 
+  resetDragState()
+}
+
+function resetDragState() {
   dragState.value = {
     isDragging: false,
     isResizing: false,
@@ -288,9 +379,66 @@ function onDragEnd() {
     originalEndDate: null,
     mode: null
   }
-
+  dragPreview.value = {
+    taskId: null,
+    previewStartDate: null,
+    previewEndDate: null,
+    hasConflict: false
+  }
   document.removeEventListener('mousemove', onDragMove)
   document.removeEventListener('mouseup', onDragEnd)
+}
+
+// 确认冲突拖拽
+function confirmConflictDrag() {
+  const { task, previewStartDate, previewEndDate } = conflictDialog.value
+  if (task && previewStartDate && previewEndDate) {
+    task.startDate = previewStartDate
+    task.endDate = previewEndDate
+    emit('taskDragEnd', task)
+  }
+  conflictDialog.value.visible = false
+  resetDragState()
+}
+
+// 取消冲突拖拽
+function cancelConflictDrag() {
+  conflictDialog.value.visible = false
+  resetDragState()
+}
+
+// 打开工人选择器
+function openWorkerSelector(e, task) {
+  e.stopPropagation()
+  e.preventDefault()
+  workerSelector.value = {
+    visible: true,
+    taskId: task.id,
+    position: { x: e.clientX, y: e.clientY }
+  }
+}
+
+// 选择工人
+function selectWorker(workerId) {
+  const task = props.tasks.find(t => t.id === workerSelector.value.taskId)
+  if (task) {
+    task.workerId = workerId
+  }
+  workerSelector.value.visible = false
+}
+
+// 清除工人
+function clearWorker(taskId) {
+  const task = props.tasks.find(t => t.id === taskId)
+  if (task) {
+    task.workerId = null
+  }
+  workerSelector.value.visible = false
+}
+
+// 关闭工人选择器
+function closeWorkerSelector() {
+  workerSelector.value.visible = false
 }
 
 // 滚动处理
@@ -472,7 +620,10 @@ onUnmounted(() => {
           v-for="(task, index) in virtualTasks.tasks"
           :key="'task-bar-' + task.id"
           class="gantt-task-bar"
-          :class="{ dragging: dragState.taskId === task.id && dragState.mode === 'move' }"
+          :class="{
+            dragging: dragState.taskId === task.id && dragState.mode === 'move',
+            'has-conflict': conflictTaskId === task.id
+          }"
           :style="{
             left: getTaskStyle(task).left,
             width: getTaskStyle(task).width,
@@ -489,12 +640,74 @@ onUnmounted(() => {
             <span class="task-bar-progress" v-if="task.progress > 0">
               {{ task.progress }}%
             </span>
+            <span v-if="getTaskWorker(task)" class="task-bar-worker">
+              {{ getTaskWorker(task).name }}
+            </span>
           </div>
+          <!-- 冲突警告图标 -->
+          <span v-if="conflictTaskId === task.id" class="conflict-icon">⚠️</span>
+          <!-- 工人选择器按钮 -->
+          <button
+            class="worker-selector-btn"
+            @click="openWorkerSelector($event, task)"
+            title="选择工人"
+          >
+            👤
+          </button>
           <!-- 调整大小的拖拽手柄 -->
           <div
             class="resize-handle"
             @mousedown.stop="onTaskResizeStart($event, task)"
           ></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 冲突确认弹窗 -->
+    <div v-if="conflictDialog.visible" class="conflict-dialog-overlay" @click="cancelConflictDrag">
+      <div class="conflict-dialog" @click.stop>
+        <div class="conflict-dialog-header">
+          <span class="conflict-icon">⚠️</span>
+          <span>休息日冲突</span>
+        </div>
+        <div class="conflict-dialog-body">
+          <p>该任务落在工人 <strong>{{ conflictDialog.worker?.name }}</strong> 的休息日上。</p>
+          <p>确认放置？</p>
+        </div>
+        <div class="conflict-dialog-footer">
+          <button class="btn-cancel" @click="cancelConflictDrag">取消</button>
+          <button class="btn-confirm" @click="confirmConflictDrag">确认放置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 工人选择器下拉 -->
+    <div
+      v-if="workerSelector.visible"
+      class="worker-selector-overlay"
+      @click="closeWorkerSelector"
+    >
+      <div
+        class="worker-selector-dropdown"
+        :style="{ left: workerSelector.position.x + 'px', top: workerSelector.position.y + 'px' }"
+        @click.stop
+      >
+        <div class="worker-selector-header">选择工人</div>
+        <div
+          v-for="worker in workers"
+          :key="worker.id"
+          class="worker-option"
+          @click="selectWorker(worker.id)"
+        >
+          <span class="worker-color" :style="{ backgroundColor: worker.color }"></span>
+          <span class="worker-name">{{ worker.name }}</span>
+        </div>
+        <div
+          v-if="props.tasks.find(t => t.id === workerSelector.taskId)?.workerId"
+          class="worker-option clear-worker"
+          @click="clearWorker(workerSelector.taskId)"
+        >
+          清除工人
         </div>
       </div>
     </div>
@@ -738,5 +951,191 @@ onUnmounted(() => {
 
 .resize-handle:hover {
   background: rgba(0,0,0,0.35);
+}
+
+/* 冲突状态 */
+.gantt-task-bar.has-conflict {
+  background-color: #ff4444 !important;
+  box-shadow: 0 0 0 2px #ff4444, 0 4px 12px rgba(255,68,68,0.4);
+}
+
+.conflict-icon {
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+
+.task-bar-worker {
+  font-size: 10px;
+  color: rgba(255,255,255,0.8);
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.worker-selector-btn {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: rgba(0,0,0,0.2);
+  border: none;
+  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+}
+
+.gantt-task-bar:hover .worker-selector-btn {
+  opacity: 1;
+}
+
+.worker-selector-btn:hover {
+  background: rgba(0,0,0,0.4);
+}
+
+/* 冲突确认弹窗 */
+.conflict-dialog-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.conflict-dialog {
+  background: #fff;
+  border-radius: 12px;
+  width: 320px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+  overflow: hidden;
+}
+
+.conflict-dialog-header {
+  background: #ff4444;
+  color: #fff;
+  padding: 16px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-dialog-body {
+  padding: 20px 16px;
+}
+
+.conflict-dialog-body p {
+  margin: 0 0 8px;
+  color: #333;
+  line-height: 1.5;
+}
+
+.conflict-dialog-footer {
+  padding: 12px 16px;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  border-top: 1px solid #eee;
+}
+
+.btn-cancel,
+.btn-confirm {
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-cancel {
+  background: #f5f5f5;
+  border: 1px solid #ddd;
+  color: #333;
+}
+
+.btn-cancel:hover {
+  background: #eee;
+}
+
+.btn-confirm {
+  background: #ff4444;
+  border: none;
+  color: #fff;
+}
+
+.btn-confirm:hover {
+  background: #ff2222;
+}
+
+/* 工人选择器 */
+.worker-selector-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 999;
+}
+
+.worker-selector-dropdown {
+  position: fixed;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.15);
+  min-width: 160px;
+  overflow: hidden;
+  transform: translate(-50%, 8px);
+}
+
+.worker-selector-header {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #666;
+  background: #fafafa;
+  border-bottom: 1px solid #eee;
+}
+
+.worker-option {
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.worker-option:hover {
+  background: #f5f5f5;
+}
+
+.worker-option.clear-worker {
+  color: #999;
+  font-size: 12px;
+  border-top: 1px solid #eee;
+  margin-top: 4px;
+  padding-top: 10px;
+}
+
+.worker-color {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  margin-right: 8px;
+  flex-shrink: 0;
+}
+
+.worker-name {
+  font-size: 13px;
+  color: #333;
 }
 </style>

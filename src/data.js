@@ -19,6 +19,76 @@ export const DependencyType = {
 }
 
 /**
+ * 工人模型
+ * @typedef {Object} Worker
+ * @property {string} id - 工人ID
+ * @property {string} name - 工人姓名
+ * @property {number[]} restDays - 每周休息日 (0=周日, 1=周一, ..., 6=周六)
+ * @property {string[]} restDates - 特定休息日期 (ISO "YYYY-MM-DD")
+ * @property {string} color - CSS颜色值
+ */
+
+/**
+ * 创建工人
+ * @param {Object} config - 工人配置
+ * @returns {Worker} 工人对象
+ */
+export function createWorker(config) {
+  return {
+    id: config.id || crypto.randomUUID(),
+    name: config.name || '新工人',
+    restDays: config.restDays ?? [],    // 0=周日, 1=周一, ..., 6=周六
+    restDates: config.restDates ?? [],  // ISO "YYYY-MM-DD"
+    color: config.color ?? '#3b82f6',   // 默认蓝色
+  }
+}
+
+/**
+ * 判断某一天是否是工人的休息日
+ * @param {Date} date - 日期对象
+ * @param {Worker} worker - 工人对象
+ * @returns {boolean} 是否是休息日
+ */
+export function isRestDay(date, worker) {
+  if (!worker) return false
+  const dateStr = date.toISOString().split('T')[0]
+  if (worker.restDates.includes(dateStr)) return true
+  if (worker.restDays.includes(date.getDay())) return true
+  return false
+}
+
+/**
+ * 获取任务的日期范围（包含起始和结束日期的所有日期）
+ * @param {Object} task - 任务对象
+ * @returns {Date[]} 日期数组
+ */
+export function getTaskDateRange(task) {
+  const dates = []
+  const current = new Date(task.startDate)
+  const end = new Date(task.endDate)
+  while (current <= end) {
+    dates.push(new Date(current))
+    current.setDate(current.getDate() + 1)
+  }
+  return dates
+}
+
+/**
+ * 检测任务与工人的休息日冲突
+ * @param {Object} task - 任务对象
+ * @param {Worker} worker - 工人对象
+ * @returns {boolean} 是否存在冲突
+ */
+export function hasRestDayConflict(task, worker) {
+  if (!worker) return false
+  const range = getTaskDateRange(task)
+  for (const day of range) {
+    if (isRestDay(day, worker)) return true
+  }
+  return false
+}
+
+/**
  * 创建单个任务
  * @param {Object} config - 任务配置
  * @returns {Object} 任务对象
@@ -37,7 +107,7 @@ export function createTask(config) {
     dependencyType: config.dependencyType ?? DependencyType.FINISH_TO_START,
     collapsed: config.collapsed ?? false, // 是否折叠（用于层级任务）
     parentId: config.parentId ?? null, // 父任务ID（用于层级结构）
-    assignee: config.assignee ?? null,
+    workerId: config.workerId ?? null,
     description: config.description ?? '',
     // 拖拽相关（运行时）
     isDragging: false,
@@ -194,3 +264,31 @@ export const sampleTasks = [
     color: '#F44336',
   }),
 ]
+
+// 示例工人数据
+export const sampleWorkers = [
+  createWorker({
+    id: 'worker-1',
+    name: '张三',
+    restDays: [1],  // 周一休息
+    restDates: [],
+    color: '#3b82f6',
+  }),
+  createWorker({
+    id: 'worker-2',
+    name: '李四',
+    restDays: [3],  // 周三休息
+    restDates: [],
+    color: '#10b981',
+  }),
+  createWorker({
+    id: 'worker-3',
+    name: '王五',
+    restDays: [5],  // 周五休息
+    restDates: ['2026-04-04'],  // 额外休息日
+    color: '#f59e0b',
+  }),
+]
+
+// 默认工人（用于初始化）
+export const DEFAULT_WORKERS = [...sampleWorkers]
